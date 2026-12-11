@@ -22,7 +22,8 @@ public interface IPanelSender : IDisposable
 ///     frame u16, fragment u16, fragments in this frame u16, width u16, height u16, flags (1 = key), 0, then up
 ///     to 1440 bytes of RGB that belong at fragment * 1440. Only changed fragments are sent, all of them at least
 ///     once a second. The receiver answers <c>VPXD 0x04 frame</c> when the picture is on the wall and
-///     <c>VPXD 0x03</c> when it needs a key frame.
+///     <c>VPXD 0x03</c> when it needs a key frame. Game controllers at the receiver come back the same way:
+///     <c>VPXD 0x05 sequence u16, controller u8, buttons u16</c>, see <see cref="PadButtons"/>.
 /// </summary>
 public sealed class RgbStreamer : IPanelSender
 {
@@ -46,6 +47,7 @@ public sealed class RgbStreamer : IPanelSender
     private int _misses;
     private double _lastKey = double.MinValue, _lastSend = double.MinValue;
     private int _disposed;
+    private readonly Dictionary<byte, ushort> _padSequence = [];
 
     public RgbStreamer(string host, int port, int width, int height, PanelColorSettings? color = null)
     {
@@ -70,6 +72,12 @@ public sealed class RgbStreamer : IPanelSender
     public long AckTimeouts { get; private set; }
     public long KeyRequests { get; private set; }
     public bool Online => _misses < MissesOffline;
+
+    /// <summary>
+    ///     The buttons of a controller at the receiver changed or were repeated: controller number and the
+    ///     whole button mask. Called on the thread that sends the frames, so it must return at once.
+    /// </summary>
+    public Action<int, PadButtons>? PadState { get; set; }
 
     public void Dispose()
     {
@@ -139,7 +147,17 @@ public sealed class RgbStreamer : IPanelSender
                 KeyRequests++;
             }
             else if (_rx[4] == 0x04 && BinaryPrimitives.ReadUInt16BigEndian(_rx.AsSpan(5)) == _frame) shown = true;
+            else if (_rx[4] == 0x05 && n >= 10) Pad(_rx[7], BinaryPrimitives.ReadUInt16BigEndian(_rx.AsSpan(5)),
+                         (PadButtons)BinaryPrimitives.ReadUInt16BigEndian(_rx.AsSpan(8)));
         }
+    }
+
+    // A packet that overtook a newer one is dropped; the receiver repeats the state anyway.
+    private void Pad(byte pad, ushort sequence, PadButtons buttons)
+    {
+        if (_padSequence.TryGetValue(pad, out var last) && (short)(sequence - last) <= 0 && (short)(sequence - last) > -8) return;
+        _padSequence[pad] = sequence;
+        PadState?.Invoke(pad, buttons);
     }
 
     public void SendFrameBgra(ReadOnlySpan<byte> bgra, int strideBytes)

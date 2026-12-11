@@ -10,7 +10,7 @@ Used by [verpixeld](https://github.com/Jan1503/verpixeld) and [DeskCast](https:/
 | Type                 | Role                                                                                                   |
 | -------------------- | ------------------------------------------------------------------------------------------------------ |
 | `PanelStreamer`      | BGRA 256×128 → ICND bit-planes → paced UDP (default port 7777)                                         |
-| `RgbStreamer`        | BGRA of any size → plain RGB over UDP 7777, for a verpixeld receiver (a Pi with a HUB75 wall)          |
+| `RgbStreamer`        | BGRA of any size → plain RGB over UDP 7777, for a verpixeld receiver (a Pi with a HUB75 wall); reports the receiver's game controllers (`PadState`, `PadButtons`) |
 | `PanelControl`       | HTTP `/cmd` on the panel web UI (`livemode` live 8/14, or save+reboot)                                 |
 | `PanelDiscovery`     | UDP 7778 probe (`VPXD`) plus HTTP `/status` fallback                                                   |
 | `PanelColorSettings` | Live gamma / contrast / brightness / white-balance LUT                                                 |
