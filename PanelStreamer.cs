@@ -17,7 +17,7 @@ namespace PixPlane;
 ///     Geometry: landscape 256x128 -&gt; stacked 128x256 (rot_cw + flip_x + flip_y), 4 data groups.
 ///     Colour + seam are live-adjustable (UpdateColor / UpdateSeam).
 /// </summary>
-public sealed class PanelStreamer : IDisposable
+public sealed class PanelStreamer : IPanelSender
 {
     private const int PanelWidth = 128;
     private const int PolDispl = 64;
@@ -366,7 +366,7 @@ public sealed class PanelStreamer : IDisposable
         return (int)Math.Clamp(Math.Round(lift * _maxVal), 0, _maxVal);
     }
 
-    private static ushort[] BuildLut(PanelColorSettings c, double gain, int maxVal)
+    internal static ushort[] BuildLut(PanelColorSettings c, double gain, int maxVal)
     {
         var curve = (c.Curve ?? "none").Trim().ToLowerInvariant();
         var gamma = c.Gamma <= 0 ? 2.2 : c.Gamma;

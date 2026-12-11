@@ -16,6 +16,9 @@ public sealed class PanelAnnouncement
 {
     public const string KindValue = "verpixeld-panel";
 
+    /// <summary>The colour depth a receiver for plain RGB frames announces, see <see cref="RgbStreamer"/>.</summary>
+    public const int RgbBits = 24;
+
     public string Kind { get; init; } = KindValue;
     public string Id { get; init; } = "";
     public string Mac { get; init; } = "";
@@ -30,6 +33,7 @@ public sealed class PanelAnnouncement
     public string Version { get; init; } = "";
     public string Via { get; init; } = "";
     public DateTime SeenUtc { get; init; } = DateTime.UtcNow;
+    public bool Rgb => ColorBits == RgbBits;
 
     public string DisplayName =>
         string.IsNullOrWhiteSpace(Name) ? (string.IsNullOrWhiteSpace(MdnsHost) ? Host : MdnsHost) : Name;
