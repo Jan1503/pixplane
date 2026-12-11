@@ -32,6 +32,9 @@ public sealed class PanelAnnouncement
     public string MdnsHost { get; init; } = "";
     public string Version { get; init; } = "";
     public string Via { get; init; } = "";
+
+    /// <summary>Name of the USB camera a receiver hands on at <c>/camera</c>; empty when it has none or it is off.</summary>
+    public string Camera { get; init; } = "";
     public DateTime SeenUtc { get; init; } = DateTime.UtcNow;
     public bool Rgb => ColorBits == RgbBits;
 
@@ -225,6 +228,7 @@ public static class PanelDiscovery
                 Name = Str(r, "name"),
                 MdnsHost = Str(r, "host"),
                 Version = Str(r, "ver"),
+                Camera = Int(r, "camera", 0) != 0 ? Str(r, "cameraName") : "",
                 Via = via
             };
             return !string.IsNullOrEmpty(panel.Host);
