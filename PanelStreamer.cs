@@ -17,7 +17,7 @@ namespace PixPlane;
 ///     Geometry: landscape 256x128 -&gt; stacked 128x256 (rot_cw + flip_x + flip_y), 4 data groups.
 ///     Colour + seam are live-adjustable (UpdateColor / UpdateSeam).
 /// </summary>
-public sealed class PanelStreamer : IPanelSender
+public sealed class PanelStreamer : IPanelSender, IPanelSendStats
 {
     private const int PanelWidth = 128;
     private const int PolDispl = 64;
@@ -401,6 +401,7 @@ public sealed class PanelStreamer : IPanelSender
         if (!_online || _sock == null) return;
         if (strideBytes < Width * 4) throw new ArgumentException("stride too small", nameof(strideBytes));
         WaitForAck();
+        _packStartMs = _meter.NowMs;
         if (bgra.Length < strideBytes * (Height - 1) + Width * 4)
             throw new ArgumentException("frame buffer too small", nameof(bgra));
 
@@ -526,11 +527,19 @@ public sealed class PanelStreamer : IPanelSender
         if (keyRequested)
             key = true;
         else if (!PackedSendPolicy.TrySend(_havePrev, dueKey, nChanged, _dirtySinceKey, out key))
+        {
+            _meter.Pack(_meter.NowMs - _packStartMs);
+            _meter.Unchanged();
             return;
+        }
+
+        var sendStart = _meter.NowMs;
+        _meter.Pack(sendStart - _packStartMs);
 
         var nThis = key ? _nFrags : nChanged;
 
         _awaitId = SendPaced(key, nThis);
+        _meter.Send(_meter.NowMs - sendStart);
         Buffer.BlockCopy(_buf16, 0, _prev, 0, _buf16Bytes);
         _havePrev = true;
         if (key)
@@ -546,14 +555,29 @@ public sealed class PanelStreamer : IPanelSender
 
     private readonly byte[] _rx = new byte[64];
 
+    private readonly SendMeter _meter = new();
+    private double _sentEndMs;    // when the last datagram of the awaited frame went out
+    private double _packStartMs;  // when packing of the current picture began
+
     /// <summary>Key-frame requests received from the panel (each one answered with a key).</summary>
-    public long KeyRequests { get; private set; }
+    public long KeyRequests => _meter.KeyRequests;
 
     /// <summary>Frames the panel acknowledged (firmware 1.11+ flow control).</summary>
-    public long Acks { get; private set; }
+    public long Acks => _meter.Acks;
 
     /// <summary>Frames sent without an acknowledgement within <see cref="AckTimeoutMs"/>.</summary>
-    public long AckTimeouts { get; private set; }
+    public long AckTimeouts => _meter.Timeouts;
+
+    /// <summary>Pacing, delivered rate, ack round trip and losses towards this panel.</summary>
+    public PanelSendStats GetStats()
+    {
+        var ceil = Volatile.Read(ref _bpsCeil);
+        return _meter.Snapshot(
+            Volatile.Read(ref _bps) / 1_000_000.0,
+            ceil < double.MaxValue ? ceil / 1_000_000.0 : null,
+            _bpsMax / 1_000_000.0,
+            _ackSeen);
+    }
 
     /// <summary>Current pacing in Mbit/s (starts at TargetMbps, adapts between 10 and MaxMbps).</summary>
     public double CurrentMbps => _bps / 1_000_000.0;
@@ -601,6 +625,7 @@ public sealed class PanelStreamer : IPanelSender
             if (!_ackSeen) return;
         }
 
+        var waitStart = _meter.NowMs;
         var until = _sw.Elapsed.TotalMilliseconds + AckTimeoutMs;
         while (_lastAckId != _awaitId)
         {
@@ -608,7 +633,7 @@ public sealed class PanelStreamer : IPanelSender
             if (left <= 0)
             {
                 // no ack: the frame may be lost, so the next one goes out as a key (even if nothing changed)
-                AckTimeouts++;
+                _meter.Timeout();
                 _keyPending = true;
                 SlowDown();
                 if (++_ackMisses >= 10)
@@ -623,6 +648,7 @@ public sealed class PanelStreamer : IPanelSender
             PollFeedback((int)Math.Ceiling(left));
         }
 
+        _meter.Wait(_meter.NowMs - waitStart);
         if (_lastAckId == _awaitId)
         {
             _ackMisses = 0;
@@ -681,13 +707,13 @@ public sealed class PanelStreamer : IPanelSender
                 if (_rx[4] == 0x03)
                 {
                     _keyPending = true;
-                    KeyRequests++;
+                    _meter.KeyRequest();
                 }
                 else if (_rx[4] == 0x04 && n >= 6)
                 {
                     _lastAckId = _rx[5];
                     _ackSeen = true;
-                    Acks++;
+                    _meter.Ack(_rx[5] == _awaitId ? _meter.NowMs - _sentEndMs : -1);
                 }
             }
         }
@@ -735,6 +761,7 @@ public sealed class PanelStreamer : IPanelSender
             }
 
             frameBytes += 4 + len;
+            if (sent == nThis) _sentEndMs = _meter.NowMs;
             var deadline = frameStart + frameBytes * 8.0 / _bps;
             var wait = deadline - _sw.Elapsed.TotalSeconds;
             if (wait < -0.0005)
@@ -751,6 +778,8 @@ public sealed class PanelStreamer : IPanelSender
             {
             } // fine busy-wait
         }
+
+        _meter.Frame(frameBytes, key);
 
         // High-motion dirty sends used to finish in 20ms then the next took 90ms — that cadence
         // stutter is worse than a steady ~full-keyframe rate. Pad to a full buf16 slot whenever

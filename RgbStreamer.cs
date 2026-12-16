@@ -25,7 +25,7 @@ public interface IPanelSender : IDisposable
 ///     <c>VPXD 0x03</c> when it needs a key frame. Game controllers at the receiver come back the same way:
 ///     <c>VPXD 0x05 sequence u16, controller u8, buttons u16</c>, see <see cref="PadButtons"/>.
 /// </summary>
-public sealed class RgbStreamer : IPanelSender
+public sealed class RgbStreamer : IPanelSender, IPanelSendStats
 {
     internal const int HeaderBytes = 16;
     internal const int Chunk = 1440;
@@ -68,9 +68,15 @@ public sealed class RgbStreamer : IPanelSender
     public int Height { get; }
 
     /// <summary>Frames the receiver showed, frames without an answer in time, and key frames it asked for.</summary>
-    public long Acks { get; private set; }
-    public long AckTimeouts { get; private set; }
-    public long KeyRequests { get; private set; }
+    public long Acks => _meter.Acks;
+    public long AckTimeouts => _meter.Timeouts;
+    public long KeyRequests => _meter.KeyRequests;
+
+    private readonly SendMeter _meter = new();
+    private double _sentEndMs;
+
+    /// <summary>Delivered rate, ack round trip and losses; it sends in bursts, so there is no pacing.</summary>
+    public PanelSendStats GetStats() => _meter.Snapshot(null, null, null, Online);
     public bool Online => _misses < MissesOffline;
 
     /// <summary>
@@ -105,13 +111,15 @@ public sealed class RgbStreamer : IPanelSender
     {
         if (!_awaiting) return;
         _awaiting = false;
+        var waitStart = _meter.NowMs;
         var until = _clock.ElapsedMilliseconds + (Online ? AckTimeoutMs : 0);
         while (true)
         {
             if (ReadAnswers())
             {
                 _misses = 0;
-                Acks++;
+                _meter.Ack(_meter.NowMs - _sentEndMs);
+                _meter.Wait(_meter.NowMs - waitStart);
                 return;
             }
 
@@ -121,7 +129,8 @@ public sealed class RgbStreamer : IPanelSender
             catch (SocketException) { break; }
         }
 
-        AckTimeouts++;
+        _meter.Wait(_meter.NowMs - waitStart);
+        _meter.Timeout();
         _misses++;
         _keyWanted = true;
     }
@@ -144,7 +153,7 @@ public sealed class RgbStreamer : IPanelSender
             if (_rx[4] == 0x03)
             {
                 _keyWanted = true;
-                KeyRequests++;
+                _meter.KeyRequest();
             }
             else if (_rx[4] == 0x04 && BinaryPrimitives.ReadUInt16BigEndian(_rx.AsSpan(5)) == _frame) shown = true;
             else if (_rx[4] == 0x05 && n >= 10) Pad(_rx[7], BinaryPrimitives.ReadUInt16BigEndian(_rx.AsSpan(5)),
@@ -172,6 +181,7 @@ public sealed class RgbStreamer : IPanelSender
         var now = _clock.Elapsed.TotalSeconds;
         if (!Online && now - _lastSend < OfflineRetrySec) return;   // a trickle until it answers again
 
+        var packStart = _meter.NowMs;
         PackRgb(bgra, strideBytes, Width, Height, _lut, _cur);
         var key = !_havePrev || _keyWanted || now - _lastKey >= KeyframeSec;
         var count = 0;
@@ -183,7 +193,13 @@ public sealed class RgbStreamer : IPanelSender
             if (_changed[i]) count++;
         }
 
-        if (count == 0) return;
+        var sendStart = _meter.NowMs;
+        _meter.Pack(sendStart - packStart);
+        if (count == 0)
+        {
+            _meter.Unchanged();
+            return;
+        }
 
         _frame++;
         "VPXR"u8.CopyTo(_dg);
@@ -193,6 +209,7 @@ public sealed class RgbStreamer : IPanelSender
         BinaryPrimitives.WriteUInt16BigEndian(_dg.AsSpan(12), (ushort)Height);
         _dg[14] = (byte)(key ? 1 : 0);
         var sent = 0;
+        long bytes = 0;
         for (var i = 0; i < _changed.Length; i++)
         {
             if (!_changed[i]) continue;
@@ -202,10 +219,14 @@ public sealed class RgbStreamer : IPanelSender
             var len = Math.Min(Chunk, _cur.Length - off);
             BinaryPrimitives.WriteUInt16BigEndian(_dg.AsSpan(6), (ushort)i);
             _cur.AsSpan(off, len).CopyTo(_dg.AsSpan(HeaderBytes));
+            bytes += HeaderBytes + len;
             try { _sock.Send(_dg, HeaderBytes + len, SocketFlags.None); }
             catch (SocketException) { }   // the missing acknowledgement takes care of it
         }
 
+        _sentEndMs = _meter.NowMs;
+        _meter.Send(_sentEndMs - sendStart);
+        _meter.Frame(bytes, key);
         Buffer.BlockCopy(_cur, 0, _prev, 0, _cur.Length);
         _havePrev = true;
         _keyWanted = false;
