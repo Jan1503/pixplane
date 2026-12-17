@@ -60,6 +60,8 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
     private int _disposed;
     private volatile bool _online = true;
     private volatile bool _dither = true;
+    private volatile bool _repack = true;   // colour / seam changed: the last picture packs differently now
+    private byte[] _prevBgra = [];          // last picture packed, rows back to back
     private byte _frameId;
     private ushort[] _lutB = new ushort[256];
     private ushort[] _lutG = new ushort[256];
@@ -304,6 +306,7 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
         _stepR = BuildSteps(_lutR);
         _stepG = BuildSteps(_lutG);
         _stepB = BuildSteps(_lutB);
+        _repack = true;
     }
 
     // Gap between each level and the next (13-bit units) = the dither spread that exactly tiles the band.
@@ -354,6 +357,7 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
         _seamMapG = mg;
         _seamMapB = mb;
         _seamMapsOn = mapsOn;
+        _repack = true;
     }
 
     private static int GainQ8(double gain)
@@ -404,6 +408,14 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
         _packStartMs = _meter.NowMs;
         if (bgra.Length < strideBytes * (Height - 1) + Width * 4)
             throw new ArgumentException("frame buffer too small", nameof(bgra));
+
+        // The same picture as last time packs to the same buffer: skip the packing (1-2 ms) and let
+        // SendPacked decide as before (nothing to send, or a due / requested key from the unchanged buffer).
+        if (SameAsLastPacked(bgra, strideBytes))
+        {
+            SendPacked();
+            return;
+        }
 
         Array.Clear(_buf16, 0, _buf16Bytes);
         var buf = _buf16;
@@ -495,6 +507,35 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
         SendPacked();
     }
 
+    // Compares the picture with the last packed one and keeps a copy when it differs (about 20 us for 128 KB).
+    private bool SameAsLastPacked(ReadOnlySpan<byte> bgra, int strideBytes)
+    {
+        var rowBytes = Width * 4;
+        var repack = _repack;
+        _repack = false;
+        if (_prevBgra.Length != rowBytes * Height)
+        {
+            _prevBgra = new byte[rowBytes * Height];
+            repack = true;
+        }
+
+        var same = !repack && _havePrev;
+        for (var y = 0; y < Height; y++)
+        {
+            var src = bgra.Slice(y * strideBytes, rowBytes);
+            var dst = _prevBgra.AsSpan(y * rowBytes, rowBytes);
+            if (same)
+            {
+                if (src.SequenceEqual(dst)) continue;
+                same = false;
+            }
+
+            src.CopyTo(dst);
+        }
+
+        return same;
+    }
+
     private const byte FlagKey = 0x01;
     private const byte FlagCommit = 0x02;
     private const double KeyframeSec = 1.0;
@@ -576,7 +617,8 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
             Volatile.Read(ref _bps) / 1_000_000.0,
             ceil < double.MaxValue ? ceil / 1_000_000.0 : null,
             _bpsMax / 1_000_000.0,
-            _ackSeen);
+            _ackSeen,
+            Pacer.Sleeps);
     }
 
     /// <summary>Current pacing in Mbit/s (starts at TargetMbps, adapts between 10 and MaxMbps).</summary>
@@ -772,11 +814,7 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
                 frameStart -= wait;
                 wait = 0;
             }
-            if (wait > 0.0005)
-                Thread.Sleep((int)((wait - 0.0003) * 1000)); // coarse
-            while (_sw.Elapsed.TotalSeconds < deadline)
-            {
-            } // fine busy-wait
+            if (wait > 0) Pacer.WaitUntil(_sw, deadline);
         }
 
         _meter.Frame(frameBytes, key);
@@ -788,12 +826,7 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
         if (!_ackSeen && frameBytes * 2 >= _buf16Bytes)
         {
             var slot = frameStart + _buf16Bytes * 8.0 / _bps;
-            var pad = slot - _sw.Elapsed.TotalSeconds;
-            if (pad > 0.0005)
-                Thread.Sleep((int)((pad - 0.0003) * 1000));
-            while (_sw.Elapsed.TotalSeconds < slot)
-            {
-            }
+            Pacer.WaitUntil(_sw, slot);
         }
 
         return id;

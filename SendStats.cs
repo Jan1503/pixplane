@@ -19,6 +19,9 @@ public sealed record PanelSendStats
     /// <summary>Upper limit of the adaptive pacing in Mbit/s; null when it does not pace.</summary>
     public double? MaxMbps { get; init; }
 
+    /// <summary>True when the sender sleeps between datagrams; false when it spins (Windows, or forced).</summary>
+    public bool SleepPacing { get; init; }
+
     /// <summary>True while the panel acknowledges frames, so the sender waits for each ack.</summary>
     public bool FlowControl { get; init; }
 
@@ -179,7 +182,7 @@ internal sealed class SendMeter
         _packN = _sendN = _waitN = 0;
     }
 
-    public PanelSendStats Snapshot(double? pacingMbps, double? ceilingMbps, double? maxMbps, bool flowControl)
+    public PanelSendStats Snapshot(double? pacingMbps, double? ceilingMbps, double? maxMbps, bool flowControl, bool sleepPacing = false)
     {
         var w = Volatile.Read(ref _published);
         var fresh = _clock.Elapsed.TotalSeconds - w.At < StaleSec;
@@ -189,6 +192,7 @@ internal sealed class SendMeter
             CeilingMbps = ceilingMbps,
             MaxMbps = maxMbps,
             FlowControl = flowControl,
+            SleepPacing = sleepPacing,
             Fps = fresh ? w.Fps : 0,
             UnchangedFps = fresh ? w.SameFps : 0,
             KeyFps = fresh ? w.KeyFps : 0,
