@@ -140,7 +140,7 @@ A full 14-bit frame is 224 KB, or 160 datagrams. At 80 Mbit/s that takes about 2
 
 Key frames go out at the start, when the panel asks for one, after a missing ack, and once a second while the picture changes. Panels with older firmware that send no acks work too, at the fixed `TargetMbps`.
 
-A second socket checks whether the panel is still there. If it disappears, its stream pauses, and it resumes when the panel answers again.
+A second socket checks whether the panel is still there. If it disappears, its stream pauses, and it resumes when the panel answers again. A restart does not count as a slow network: the speed limit from before applies again, and losses in the first 15 seconds do not lower it.
 
 ### Sleeping between datagrams
 

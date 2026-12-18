@@ -180,6 +180,7 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
                     try
                     {
                         OpenSocket();
+                        _resumed = true;
                         _online = true;
                         Console.WriteLine($"[PIX] {_host} answering again, stream resumed");
                     }
@@ -202,6 +203,7 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
             misses++;
             if (_online && misses >= 2)
             {
+                Volatile.Write(ref _offlineSec, _sw.Elapsed.TotalSeconds);
                 _online = false;
                 _havePrev = false;
                 DropSocket();
@@ -637,6 +639,15 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
     private const int LossesForCut = 3;
     private double _bpsCeil = double.MaxValue;  // learned pacing ceiling
     private double _lastCutSec;
+
+    // A panel that restarts loses frames too, but that says nothing about the network. Its cuts are taken back
+    // when it answers again, and losses while it starts up (intro, first frames) do not count.
+    private const double OutageLeadSec = 5.0;    // cuts this long before the pause belong to the outage
+    private const double StartUpSec = 15.0;
+    private readonly Queue<(double Sec, double Ceil, double Bps)> _cuts = new();   // values before each recent cut
+    private double _offlineSec;                  // written by the watch thread
+    private volatile bool _resumed;              // set by the watch thread, taken by the sending thread
+    private double _startUpUntilSec;
     private readonly Queue<double> _losses = new();
     private double _bpsFloor;
     private readonly bool _adaptive;
@@ -660,8 +671,31 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
     /// </summary>
     public void WaitReady() => WaitForAck();
 
+    /// <summary>The panel was away and answers again: go on at the speed it had before.</summary>
+    private void TakeResume()
+    {
+        if (!_resumed) return;
+        _resumed = false;
+        var from = Volatile.Read(ref _offlineSec) - OutageLeadSec;
+        foreach (var cut in _cuts)
+        {
+            if (cut.Sec < from) continue;
+            (_bpsCeil, _bps) = (cut.Ceil, cut.Bps);
+            break;
+        }
+
+        _cuts.Clear();
+        _losses.Clear();
+        _startUpUntilSec = _sw.Elapsed.TotalSeconds + StartUpSec;
+        _ackSeen = false;
+        _ackMisses = 0;
+        _awaitId = -1;
+        _keyPending = true;
+    }
+
     private void WaitForAck()
     {
+        TakeResume();
         if (_awaitId < 0) return;
         if (!_ackSeen)
         {
@@ -725,10 +759,13 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
     {
         if (!_ackSeen || !_adaptive) return;
         var now = _sw.Elapsed.TotalSeconds;
+        if (now < _startUpUntilSec) return;
         _losses.Enqueue(now);
         while (_losses.Count > 0 && now - _losses.Peek() > LossWindowSec) _losses.Dequeue();
         if (_losses.Count < LossesForCut) return;
         _losses.Clear();
+        _cuts.Enqueue((now, _bpsCeil, _bps));
+        if (_cuts.Count > 32) _cuts.Dequeue();
         _bpsCeil = Math.Max(Math.Max(MinBps, _bpsFloor), Math.Min(_bpsCeil, _bps) * 0.92);
         _bps = _bpsCeil;
         _lastCutSec = now;
