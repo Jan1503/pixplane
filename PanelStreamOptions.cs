@@ -180,7 +180,8 @@ public sealed class SeamColumn
 /// <summary>Everything needed to open a panel stream. Colour + seam can also be changed live afterwards.</summary>
 public sealed class PanelStreamOptions
 {
-    public string Host { get; set; } = "192.168.10.181";
+    /// <summary>IPv4 address of the panel. Required: PanelStreamer refuses to open without it.</summary>
+    public string Host { get; set; } = "";
     public int Port { get; set; } = 7777;
 
     /// <summary>Send pacing target in Mbit/s (kept just below the MCU's drain rate to avoid RX overflow).</summary>

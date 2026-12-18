@@ -90,7 +90,9 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
         if (Width != 256 || Height != 128)
             throw new NotSupportedException($"Only a 256x128 wall is supported (got {Width}x{Height}).");
 
-        _host = string.IsNullOrWhiteSpace(opt.Host) ? "192.168.10.181" : opt.Host;
+        if (string.IsNullOrWhiteSpace(opt.Host))
+            throw new ArgumentException("PanelStreamOptions.Host is required.", nameof(opt));
+        _host = opt.Host;
         _port = opt.Port > 0 ? opt.Port : 7777;
         _bps = (opt.TargetMbps > 0 ? opt.TargetMbps : 19.0) * 1_000_000.0;
         _bpsMax = Math.Max(_bps, (opt.MaxMbps > 0 ? opt.MaxMbps : 95.0) * 1_000_000.0);

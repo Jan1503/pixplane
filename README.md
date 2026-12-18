@@ -100,7 +100,8 @@ A wall of several panels uses one streamer per panel, each on its own thread, so
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `Host`, `Port` | –, `7777` | Where the panel listens. Always set `Host`. |
+| `Host` | required | IPv4 address of the panel |
+| `Port` | `7777` | UDP port of the panel |
 | `ColorBits` | `14` | Bit-planes sent: 8, 10, 13 or 14. Must match the firmware. |
 | `TargetMbps` | `19` | Speed to start with |
 | `MaxMbps` | `95` | Upper limit for the adaptive speed. The panel has a 100 Mbit/s port. |
