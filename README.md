@@ -17,13 +17,13 @@
 
 ```mermaid
 flowchart LR
-    A["Your app<br/>BGRA frame"] --> B["PanelStreamer<br/>colour, seam, dither, bit-planes"]
-    A --> C["RgbStreamer<br/>colour, plain RGB"]
-    B -- "UDP 7777" --> D["verpixeld-panel<br/>RP2350 + W6300, 256×128"]
-    C -- "UDP 7777" --> E["verpixeld receiver<br/>Pi with a HUB75 wall, any size"]
-    D -. "acks, key requests" .-> B
-    E -. "acks, key requests, game controllers" .-> C
+    A["Your app"] -- "BGRA" --> B["PanelStreamer"]
+    A -- "BGRA" --> C["RgbStreamer"]
+    B <-- "bit-planes / acks" --> D["verpixeld-panel"]
+    C <-- "RGB / acks" --> E["verpixeld receiver"]
 ```
+
+A *verpixeld-panel* is a 256×128 panel with an RP2350 and a W6300 network chip. A *verpixeld receiver* is a Raspberry Pi with a HUB75 wall of any size.
 
 ## Features
 
@@ -66,7 +66,7 @@ using var stream = new PanelStreamer(new PanelStreamOptions
 var frame = new byte[256 * 128 * 4];            // BGRA, top row first
 for (var t = 0; t < 600; t++)
 {
-    stream.WaitReady();                         // wait first, then draw: the newest picture goes out
+    stream.WaitReady();                         // wait first, then draw
     for (var i = 0; i < frame.Length; i += 4)
     {
         int x = i / 4 % 256, y = i / 4 / 256;
