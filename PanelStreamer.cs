@@ -814,7 +814,9 @@ public sealed class PanelStreamer : IPanelSender, IPanelSendStats
                 frameStart -= wait;
                 wait = 0;
             }
-            if (wait > 0) Pacer.WaitUntil(_sw, deadline);
+            if (wait <= 0) continue;
+            if (sent == nThis) Pacer.WaitUntil(_sw, deadline);
+            else if (wait >= Pacer.BurstSec) Pacer.WaitUntil(_sw, deadline - Pacer.WakeEarlySec);
         }
 
         _meter.Frame(frameBytes, key);
